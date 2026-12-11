@@ -43,16 +43,19 @@ func (sess *UDPServer) start() {
 func (sess *UDPServer) run() {
 	for {
 		msg := make([]byte, 1600)
-		len, ra, e := sess.conn.ReadFromUDP(msg)
+		n, ra, e := sess.conn.ReadFromUDP(msg)
+		if e != nil {
+			break
+		}
+		if n < openP2PHeaderSize {
+			continue
+		}
 		MsgQueue <- &msgContext{
 			sess: &UDPSession{
 				conn: sess.conn,
 				ra:   ra,
 			},
-			msg: msg[:len],
-		}
-		if e != nil {
-			break
+			msg: msg[:n],
 		}
 	}
 }
@@ -61,13 +64,12 @@ func (sess *UDPServer) stop() {
 	sess.conn.Close()
 }
 
-func (sess *UDPSession) write(mainType uint16, subType uint16, packet interface{}) error {
+func (sess *UDPSession) writeTo(addr *net.UDPAddr, mainType uint16, subType uint16, packet interface{}) error {
 	data, err := json.Marshal(packet)
 	if err != nil {
 		gLog.Printf(LvERROR, "marshal data failed:%s", err)
 		return err
 	}
-	// gLog.Println(LvINFO, "write packet:", string(data))
 	head := openP2PHeader{
 		uint32(len(data)),
 		mainType,
@@ -79,9 +81,12 @@ func (sess *UDPSession) write(mainType uint16, subType uint16, packet interface{
 		return err
 	}
 	writeBytes := append(headBuf.Bytes(), data...)
-	_, err = sess.conn.WriteToUDP(writeBytes, sess.ra)
+	_, err = sess.conn.WriteToUDP(writeBytes, addr)
 	return err
+}
 
+func (sess *UDPSession) write(mainType uint16, subType uint16, packet interface{}) error {
+	return sess.writeTo(sess.ra, mainType, subType, packet)
 }
 
 func (sess *UDPSession) close() error {

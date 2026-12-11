@@ -14,6 +14,9 @@ type queryHandler struct {
 }
 
 func (h *queryHandler) handleMessage(ctx *msgContext) error {
+	if len(ctx.msg) < openP2PHeaderSize {
+		return errors.New("short query message")
+	}
 	head := openP2PHeader{}
 	err := binary.Read(bytes.NewReader(ctx.msg[:openP2PHeaderSize]), binary.LittleEndian, &head)
 	if err != nil {
@@ -25,30 +28,33 @@ func (h *queryHandler) handleMessage(ctx *msgContext) error {
 		return errors.New("interface conversion error")
 	}
 	if head.SubType == MsgQueryPeerInfoReq {
-		// TODO: verify token
 		req := QueryPeerInfoReq{}
 		err := json.Unmarshal(ctx.msg[openP2PHeaderSize:], &req)
 		if err != nil {
 			gLog.Printf(LvERROR, "%s wrong MsgQueryPeerInfoReq:%s", string(ctx.msg[openP2PHeaderSize:]), err)
 			return err
 		}
-		rsp := QueryPeerInfoRsp{}
-		gWSSessionMgr.allSessionsMtx.Lock()
-		toSess, ok := gWSSessionMgr.allSessions[nodeNameToID(req.PeerNode)]
-		gWSSessionMgr.allSessionsMtx.Unlock()
+		rsp := QueryPeerInfoRsp{PeerNode: req.PeerNode}
+		peerID := nodeNameToID(req.PeerNode)
+		gWSSessionMgr.allSessionsMtx.RLock()
+		toSess, ok := gWSSessionMgr.allSessions[peerID]
+		gWSSessionMgr.allSessionsMtx.RUnlock()
 		if !ok {
 			rsp.Online = 0
 		} else {
 			t := totp.TOTP{Step: totp.RelayTOTPStep}
-			if !t.Verify(req.Token, toSess.token, time.Now().Unix()) {
+			if !(req.Token == toSess.token || t.Verify(req.Token, toSess.token, time.Now().Unix())) {
 				gLog.Printf(LvERROR, "%s MsgQueryPeerInfoReq denied", req.PeerNode)
+				rsp.Online = 0
+				wsSess.write(head.MainType, MsgQueryPeerInfoRsp, rsp)
 				return errors.New("push denied")
 			}
-			gWSSessionMgr.pushPermission.Store(wsSess.nodeID, &pushNodeInfo{nodeNameToID(req.PeerNode), time.Now().Add(time.Minute)})
-			gWSSessionMgr.pushPermission.Store(nodeNameToID(req.PeerNode), &pushNodeInfo{wsSess.nodeID, time.Now().Add(time.Minute)})
+			gWSSessionMgr.grantPushPermission(wsSess.nodeID, peerID, pushPermissionTTL)
+			rsp.PeerNode = toSess.node
 			rsp.Online = 1
 			rsp.Version = toSess.version
 			rsp.IPv4 = toSess.IPv4
+			rsp.LanIP = toSess.lanIP
 			rsp.HasIPv4 = toSess.hasIPv4
 			rsp.HasUPNPorNATPMP = toSess.hasUPNPorNATPMP
 			rsp.NatType = toSess.natType

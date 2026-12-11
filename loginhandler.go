@@ -12,6 +12,9 @@ type loginHandler struct {
 }
 
 func (h *loginHandler) handleMessage(ctx *msgContext) error {
+	if len(ctx.msg) < openP2PHeaderSize {
+		return errors.New("short message")
+	}
 	head := openP2PHeader{}
 	err := binary.Read(bytes.NewReader(ctx.msg[:openP2PHeaderSize]), binary.LittleEndian, &head)
 	if err != nil {
@@ -24,7 +27,6 @@ func (h *loginHandler) handleMessage(ctx *msgContext) error {
 	}
 	switch head.MainType {
 	case MsgLogin:
-		// gLogger.Println(LvINFO, string(msg))
 		rsp := LoginRsp{}
 		err = json.Unmarshal(ctx.msg[openP2PHeaderSize:], &rsp)
 		if err != nil {
@@ -40,8 +42,11 @@ func (h *loginHandler) handleMessage(ctx *msgContext) error {
 		}
 	case MsgHeartbeat:
 		wsSess.activeTime = time.Now()
-		wsSess.write(MsgHeartbeat, 0, "")
-		// gLog.Printf(LvINFO, "%s heartbeat ok", wsSess.node)
+		// openp2p >= 3.9.0 expects an 8-byte little-endian UnixNano server timestamp
+		// for clock offset (dt) calculation and synchronized hole punching (PunchTs).
+		var tsBuf [8]byte
+		binary.LittleEndian.PutUint64(tsBuf[:], uint64(time.Now().UnixNano()))
+		wsSess.writeRaw(MsgHeartbeat, 0, tsBuf[:])
 	default:
 		return nil
 	}

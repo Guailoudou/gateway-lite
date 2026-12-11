@@ -17,7 +17,22 @@ var (
 type reportHandler struct {
 }
 
+func deliverSessionRsp(wsSess *wssSession, payload []byte) {
+	if wsSess == nil || wsSess.rspCh == nil {
+		return
+	}
+	data := append([]byte(nil), payload...)
+	select {
+	case wsSess.rspCh <- data:
+	default:
+		gLog.Printf(LvDEBUG, "session %s rspCh full, drop report payload", wsSess.node)
+	}
+}
+
 func (h *reportHandler) handleMessage(ctx *msgContext) error {
+	if len(ctx.msg) < openP2PHeaderSize {
+		return errors.New("short report message")
+	}
 	head := openP2PHeader{}
 	err := binary.Read(bytes.NewReader(ctx.msg[:openP2PHeaderSize]), binary.LittleEndian, &head)
 	if err != nil {
@@ -30,7 +45,6 @@ func (h *reportHandler) handleMessage(ctx *msgContext) error {
 	}
 	switch head.SubType {
 	case MsgReportBasic:
-		// gLog.Println(LvINFO, "MsgReportBasic")
 		req := ReportBasic{}
 		err = json.Unmarshal(ctx.msg[openP2PHeaderSize:], &req)
 		if err != nil {
@@ -42,20 +56,32 @@ func (h *reportHandler) handleMessage(ctx *msgContext) error {
 		wsSess.lanIP = req.LanIP
 		wsSess.hasIPv4 = req.HasIPv4
 		wsSess.hasUPNPorNATPMP = req.HasUPNPorNATPMP
-		wsSess.IPv6 = req.IPv6
-		wsSess.version = req.Version
-		wsSess.majorVer = parseMajorVer(req.Version)
+		wsSess.publicIPPort = req.PublicIPPort
+		if req.IPv6 != "" {
+			wsSess.IPv6 = req.IPv6
+		}
+		if req.Version != "" {
+			wsSess.version = req.Version
+			wsSess.majorVer = parseMajorVer(req.Version)
+		}
 		PushNotifyChan(wsSess.node)
-		// update db
+		// openp2p >= 3.x waits for MsgReportBasicRsp and exits(9) after retry timeout if missing.
+		return wsSess.write(MsgReport, MsgReportBasicRsp, nil)
 	case MsgReportQuery:
 		gLog.Println(LvINFO, "MsgReportQuery")
-		wsSess.rspCh <- ctx.msg[openP2PHeaderSize:]
+		deliverSessionRsp(wsSess, ctx.msg[openP2PHeaderSize:])
 	case MsgReportApps:
 		gLog.Println(LvINFO, "MsgReportApps")
-		wsSess.rspCh <- ctx.msg[openP2PHeaderSize:]
-	case MsgPushReportLog:
-		gLog.Println(LvINFO, "MsgPushReportLog")
-		wsSess.rspCh <- ctx.msg[openP2PHeaderSize:]
+		deliverSessionRsp(wsSess, ctx.msg[openP2PHeaderSize:])
+	case MsgReportLog, MsgPushReportLog:
+		gLog.Println(LvINFO, "MsgReportLog")
+		deliverSessionRsp(wsSess, ctx.msg[openP2PHeaderSize:])
+	case MsgReportMemApps:
+		gLog.Println(LvDEBUG, "MsgReportMemApps")
+		deliverSessionRsp(wsSess, ctx.msg[openP2PHeaderSize:])
+	case MsgReportResponse:
+		gLog.Println(LvDEBUG, "MsgReportResponse")
+		deliverSessionRsp(wsSess, ctx.msg[openP2PHeaderSize:])
 	case MsgReportConnect:
 		req := ReportConnect{}
 		err = json.Unmarshal(ctx.msg[openP2PHeaderSize:], &req)

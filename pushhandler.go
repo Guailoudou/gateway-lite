@@ -14,12 +14,17 @@ import (
 type pushHandler struct {
 }
 
-type pushNodeInfo struct {
-	to        uint64
-	expiredAt time.Time
+type pushPair struct {
+	from uint64
+	to   uint64
 }
 
+const pushPermissionTTL = 2 * time.Minute
+
 func (h *pushHandler) handleMessage(ctx *msgContext) error {
+	if len(ctx.msg) < openP2PHeaderSize+PushHeaderSize {
+		return errors.New("short push message")
+	}
 	head := openP2PHeader{}
 	err := binary.Read(bytes.NewReader(ctx.msg[:openP2PHeaderSize]), binary.LittleEndian, &head)
 	if err != nil {
@@ -35,23 +40,24 @@ func (h *pushHandler) handleMessage(ctx *msgContext) error {
 		gLog.Println(LvERROR, "interface conversion error")
 		return errors.New("interface conversion error")
 	}
-	gLog.Printf(LvDEBUG, "%d push to %d", pushHead.From, pushHead.To)
+	gLog.Printf(LvDEBUG, "%d push to %d subType=%d", pushHead.From, pushHead.To, head.SubType)
 	if !isSupportMsg(head.SubType) {
-		rsp := PushRsp{Error: 1, Detail: "push denied: unSupported msg "}
+		rsp := PushRsp{Error: 1, Detail: fmt.Sprintf("push denied: unSupported msg %d", head.SubType)}
 		fromSess.write(head.MainType, MsgPushRsp, rsp)
 		return errors.New("push denied")
 	}
-	gWSSessionMgr.allSessionsMtx.Lock()
+	gWSSessionMgr.allSessionsMtx.RLock()
 	toSess, ok := gWSSessionMgr.allSessions[pushHead.To]
-	gWSSessionMgr.allSessionsMtx.Unlock()
+	gWSSessionMgr.allSessionsMtx.RUnlock()
 	if !ok {
 		gLog.Printf(LvERROR, "%d push to %d error: peer offline", pushHead.From, pushHead.To)
 		rsp := PushRsp{Error: 1, Detail: "peer offline"}
 		fromSess.write(head.MainType, MsgPushRsp, rsp)
 		return errors.New("peer offline")
 	}
+	sameToken := fromSess.token != 0 && fromSess.token == toSess.token
 	if head.SubType == MsgPushConnectReq {
-		// verify user/password
+		// verify user/password or TOTP relay token
 		req := PushConnectReq{}
 		err := json.Unmarshal(ctx.msg[openP2PHeaderSize+PushHeaderSize:], &req)
 		if err != nil {
@@ -60,31 +66,24 @@ func (h *pushHandler) handleMessage(ctx *msgContext) error {
 		}
 		gLog.Printf(LvINFO, "%s is connecting to %s...", req.From, toSess.node)
 		t := totp.TOTP{Step: totp.RelayTOTPStep}
-		if !(t.Verify(req.Token, toSess.token, time.Now().Unix()) || (toSess.token == req.FromToken)) { // (toSess.token == req.FromToken) is deprecated
+		if !(req.Token == toSess.token || t.Verify(req.Token, toSess.token, time.Now().Unix()) || (toSess.token == req.FromToken)) {
 			gLog.Printf(LvERROR, "%s --- %s MsgPushConnectReq push denied", req.From, toSess.node)
 			rsp := PushRsp{Error: 1, Detail: "MsgPushConnectReq push denied"}
 			fromSess.write(head.MainType, MsgPushRsp, rsp)
 			return errors.New("push denied")
 		}
-		// cache push permission 60s
-		gWSSessionMgr.pushPermission.Store(pushHead.From, &pushNodeInfo{pushHead.To, time.Now().Add(time.Minute)})
-		gWSSessionMgr.pushPermission.Store(pushHead.To, &pushNodeInfo{pushHead.From, time.Now().Add(time.Minute)})
-		// TODO: clear cache
+		gWSSessionMgr.grantPushPermission(pushHead.From, pushHead.To, pushPermissionTTL)
 	} else if isByPassMsg(head.SubType) {
-		gLog.Println(LvDEBUG, "sync app key")
-	} else {
-		// verify push permission
-		// verify from as key
-		i, ok := gWSSessionMgr.pushPermission.Load(pushHead.From)
-		granted := false
-		if ok {
-			nodeInfo := i.(*pushNodeInfo)
-			if nodeInfo.expiredAt.After(time.Now()) {
-				granted = true
-			} else {
-				gWSSessionMgr.pushPermission.Delete(pushHead.From)
-			}
+		if !sameToken && !gWSSessionMgr.hasPushPermission(pushHead.From, pushHead.To) {
+			gLog.Printf(LvERROR, "%d --- %d bypass push %d denied", pushHead.From, pushHead.To, head.SubType)
+			rsp := PushRsp{Error: 1, Detail: "push denied"}
+			fromSess.write(head.MainType, MsgPushRsp, rsp)
+			return errors.New("push denied")
 		}
+		gLog.Printf(LvDEBUG, "forward push subType=%d from %d to %d", head.SubType, pushHead.From, pushHead.To)
+	} else {
+		// verify push permission for this (from, to) pair or same-account token
+		granted := sameToken || gWSSessionMgr.hasPushPermission(pushHead.From, pushHead.To)
 		if !granted {
 			gLog.Printf(LvERROR, "%d --- %d push denied", pushHead.From, pushHead.To)
 			rsp := PushRsp{Error: 1, Detail: "push denied"}
@@ -99,19 +98,26 @@ func (h *pushHandler) handleMessage(ctx *msgContext) error {
 }
 
 func isSupportMsg(msgType uint16) bool {
-	if msgType == MsgPushRsp ||
-		msgType == MsgPushConnectReq ||
-		msgType == MsgPushConnectRsp ||
-		msgType == MsgPushHandshakeStart ||
-		msgType == MsgPushAddRelayTunnelReq ||
-		msgType == MsgPushAddRelayTunnelRsp ||
-		msgType == MsgPushUnderlayConnect ||
-		msgType == MsgPushAPPKey {
+	switch msgType {
+	case MsgPushRsp,
+		MsgPushConnectReq,
+		MsgPushConnectRsp,
+		MsgPushHandshakeStart,
+		MsgPushAddRelayTunnelReq,
+		MsgPushAddRelayTunnelRsp,
+		MsgPushUnderlayConnect,
+		MsgPushAPPKey,
+		MsgPushServerSideSaveMemApp,
+		MsgPushCheckRemoteService,
+		MsgPushSpecTunnel,
+		MsgPushSDWanRefresh,
+		MsgPushNat4Detect:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func isByPassMsg(msgType uint16) bool {
-	return msgType == MsgPushAPPKey
+	return msgType == MsgPushAPPKey || msgType == MsgPushServerSideSaveMemApp
 }

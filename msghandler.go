@@ -35,15 +35,19 @@ func (h *msgHandler) handleMessage() error {
 	for {
 		select {
 		case ctx := <-MsgQueue:
-			// TODO: parse header multi times
+			if ctx == nil || len(ctx.msg) < openP2PHeaderSize {
+				continue
+			}
 			head := openP2PHeader{}
 			err := binary.Read(bytes.NewReader(ctx.msg[:openP2PHeaderSize]), binary.LittleEndian, &head)
 			if err != nil {
 				continue
 			}
-			h, ok := h.handlers[head.MainType]
+			h.handlersMtx.RLock()
+			handler, ok := h.handlers[head.MainType]
+			h.handlersMtx.RUnlock()
 			if ok {
-				err = h.handleMessage(ctx)
+				err = handler.handleMessage(ctx)
 				if err != nil {
 					gLog.Println(LvERROR, err)
 				}

@@ -28,9 +28,15 @@ func notifyLoop() {
 }
 
 func dealOne(node string) {
-	gWSSessionMgr.allSessionsMtx.Lock()
+	if gWSSessionMgr == nil {
+		return
+	}
+	gWSSessionMgr.allSessionsMtx.RLock()
 	for _, sess := range gWSSessionMgr.allSessions {
+		if sess.node == node {
+			continue
+		}
 		sess.write(MsgPush, MsgPushDstNodeOnline, &PushDstNodeOnline{Node: node})
 	}
-	gWSSessionMgr.allSessionsMtx.Unlock()
+	gWSSessionMgr.allSessionsMtx.RUnlock()
 }

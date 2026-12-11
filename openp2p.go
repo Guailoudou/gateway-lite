@@ -41,6 +41,7 @@ func main() {
 	gHandler.registerHandler(MsgRelay, &relayHandler{})
 	gHandler.registerHandler(MsgReport, &reportHandler{})
 	gHandler.registerHandler(MsgQuery, &queryHandler{})
+	gHandler.registerHandler(MsgSDWAN, &sdwanHandler{})
 	nat := natHandler{}
 	gHandler.registerHandler(MsgNATDetect, &nat)
 	for i := 0; i < 16; i++ {
@@ -55,19 +56,16 @@ func main() {
 }
 
 func initStun() {
-	go tcpServer(IfconfigPort1)
-	go tcpServer(IfconfigPort2)
-	_, err := newUDPServer(&net.UDPAddr{IP: net.IPv4zero, Port: UDPPort1})
-	if err != nil {
-		gLog.Println(LvERROR, "listen udp 1 failed:", err)
-		return
+	go tcpServer(NATDetectPort1)
+	go tcpServer(NATDetectPort2)
+
+	udpPorts := []int{NATDetectPort1, NATDetectPort2, UDPPort1, UDPPort2}
+	for _, port := range udpPorts {
+		if _, err := newUDPServer(&net.UDPAddr{IP: net.IPv4zero, Port: port}); err != nil {
+			gLog.Printf(LvERROR, "listen udp %d failed: %s", port, err)
+		}
 	}
-	_, err = newUDPServer(&net.UDPAddr{IP: net.IPv4zero, Port: UDPPort2})
-	if err != nil {
-		gLog.Println(LvERROR, "listen udp 2 failed:", err)
-		return
-	}
-	gLog.Printf(LvINFO, "listen STUN UDP on: %d and %d", UDPPort1, UDPPort2)
+	gLog.Printf(LvINFO, "listen STUN UDP on: %v", udpPorts)
 }
 
 func parseParams() error {
@@ -75,10 +73,9 @@ func parseParams() error {
 	gPassword = os.Getenv("OPENP2P_PASSWORD")
 	if gUser == "" || gPassword == "" {
 		return ErrUserOrPwdNotSet
-	} else {
-		gToken = nodeNameToID(gUser + gPassword)
-		gLog.Println(LvINFO, "TOKEN:", gToken)
 	}
+	gToken = nodeNameToID(gUser + gPassword)
+	gLog.Println(LvINFO, "TOKEN:", gToken)
 	JWTSecret = gUser + gPassword + "@openp2p.cn"
 	return nil
 }
