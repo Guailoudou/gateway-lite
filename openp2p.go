@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"math/rand"
 	"net"
@@ -8,6 +9,8 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -69,8 +72,26 @@ func initStun() {
 }
 
 func parseParams() error {
-	gUser = os.Getenv("OPENP2P_USER")
+	gUser = strings.TrimSpace(os.Getenv("OPENP2P_USER"))
 	gPassword = os.Getenv("OPENP2P_PASSWORD")
+	tokenStr := strings.TrimSpace(os.Getenv("OPENP2P_TOKEN"))
+	if tokenStr != "" {
+		parsed, err := strconv.ParseUint(tokenStr, 10, 64)
+		if err != nil || parsed == 0 {
+			return fmt.Errorf("invalid OPENP2P_TOKEN: %q", tokenStr)
+		}
+		if gUser == "" {
+			gUser = "gldoffice"
+		}
+		gToken = parsed
+		if gPassword != "" {
+			JWTSecret = gUser + gPassword + "@openp2p.cn"
+		} else {
+			JWTSecret = fmt.Sprintf("%s:%d@openp2p.cn", gUser, gToken)
+		}
+		gLog.Println(LvINFO, "TOKEN:", gToken)
+		return nil
+	}
 	if gUser == "" || gPassword == "" {
 		return ErrUserOrPwdNotSet
 	}

@@ -123,7 +123,7 @@ func webLogin(c *gin.Context) {
 		return
 	}
 	gLog.Println(LvINFO, "wechatLogin:", req.User)
-	if req.User != gUser || req.Password != gPassword {
+	if gPassword == "" || req.User != gUser || req.Password != gPassword {
 		c.String(http.StatusBadRequest, "登录失败")
 		log.Println("authorize error:")
 		return
